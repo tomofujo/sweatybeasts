@@ -311,9 +311,14 @@ export default function WorkoutLogger() {
   // No debounce — localStorage writes are synchronous and fast. Saving
   // immediately ensures the session survives a service-worker-triggered
   // page reload, which can happen with less than 500ms of notice.
+  //
+  // Skipped entirely while editing a historic workout (editingWorkoutId set) —
+  // "exercises" here reflects the workout being edited, not the live session,
+  // so writing it would silently overwrite a real in-progress session with
+  // whatever historic entry the user is fixing a typo in.
 
   useEffect(() => {
-    if (!initialLoadDone.current) return;
+    if (!initialLoadDone.current || editingWorkoutId) return;
 
     if (exercises.length > 0 || sessionName) {
       saveActiveSession({
@@ -325,7 +330,7 @@ export default function WorkoutLogger() {
     } else {
       clearActiveSession();
     }
-  }, [date, sessionName, exercises]);
+  }, [date, sessionName, exercises, editingWorkoutId]);
 
   const weightUnit = sessionUnit ?? settings?.weightUnit ?? 'kg';
 
@@ -517,6 +522,29 @@ export default function WorkoutLogger() {
 
   // ── Save workout ──────────────────────────────────────────────────────────
 
+  // Clears the form after finishing a workout — but if that workout was a
+  // historic entry opened for editing, the user's own live session (which was
+  // never touched while editing — see the auto-save effect above) is still
+  // sitting untouched in storage underneath it. Restore that instead of
+  // wiping the slate, so fixing a typo in an old workout can't cost you the
+  // one you're currently mid-way through logging.
+  const resetOrResumeForm = useCallback((wasEditingHistoric: boolean) => {
+    setEditingWorkoutId(null);
+    if (wasEditingHistoric) {
+      const resumed = getActiveSession();
+      if (resumed && (resumed.exercises.length > 0 || resumed.sessionName)) {
+        setDate(resumed.date);
+        setSessionName(resumed.sessionName);
+        setExercises(resumed.exercises);
+        setShowResumeBanner(true);
+        return;
+      }
+    }
+    setExercises([]);
+    setSessionName('');
+    setDate(new Date().toISOString().slice(0, 10));
+  }, []);
+
   const saveWorkout = useCallback((status: 'draft' | 'complete') => {
     // For complete, validate: at least one exercise with at least one set
     if (status === 'complete') {
@@ -582,32 +610,31 @@ export default function WorkoutLogger() {
       setPbAlerts([]);
     }, 4000);
 
-    // Clear active session from localStorage
-    clearActiveSession();
+    // Clear active session from localStorage — but only when this was the
+    // user's own live session being finished, not a historic workout opened
+    // for editing (that live session, if any, belongs to a different workout
+    // and must survive).
+    if (!editingWorkoutId) {
+      clearActiveSession();
+    }
 
     // Refresh saved workouts so last-session references update
     setSavedWorkouts(getWorkouts());
 
-    // Reset form
-    setEditingWorkoutId(null);
-    setExercises([]);
-    setSessionName('');
-    setDate(new Date().toISOString().slice(0, 10));
-  }, [exercises, date, sessionName, weightUnit, editingWorkoutId]);
+    resetOrResumeForm(!!editingWorkoutId);
+  }, [exercises, date, sessionName, weightUnit, editingWorkoutId, resetOrResumeForm]);
 
   // ── Delete workout ────────────────────────────────────────────────────────
   const handleDeleteWorkout = useCallback(() => {
     if (editingWorkoutId) {
       const existing = getWorkouts().filter((w) => w.id !== editingWorkoutId);
       saveWorkouts(existing);
+    } else {
+      clearActiveSession();
     }
-    clearActiveSession();
-    setEditingWorkoutId(null);
-    setExercises([]);
-    setSessionName('');
-    setDate(new Date().toISOString().slice(0, 10));
+    resetOrResumeForm(!!editingWorkoutId);
     setShowDeleteConfirm(false);
-  }, [editingWorkoutId]);
+  }, [editingWorkoutId, resetOrResumeForm]);
 
   // ── Render ────────────────────────────────────────────────────────────────
 
